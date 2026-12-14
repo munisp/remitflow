@@ -46,49 +46,8 @@ async function _deleteFromDb(table: string, key: string): Promise<void> {
 }
 
 
-// ── Live FX Rate Fetcher with Cache ──────────────────────────────────────────
-
-const FALLBACK_RATES: Record<string, number> = {
-  USD: 1600, GBP: 2025, EUR: 1740, ZAR: 87, GHS: 130, KES: 12.3, NGN: 1,
-};
-
-interface CachedRate { rate: number; fetchedAt: number; }
-const rateCache = new Map<string, CachedRate>();
-const RATE_CACHE_TTL_MS = 30_000; // 30 seconds
-
-async function getFxRate(sourceCurrency: string, destCurrency: string): Promise<number> {
-  if (sourceCurrency === destCurrency) return 1;
-
-  const cacheKey = `${sourceCurrency}_${destCurrency}`;
-  const cached = rateCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < RATE_CACHE_TTL_MS) return cached.rate;
-
-  try {
-    const res = await fetch(
-      `https://api.exchangerate-api.com/v4/latest/${sourceCurrency}`,
-      { signal: AbortSignal.timeout(3000) },
-    );
-    if (res.ok) {
-      const data = await res.json() as { rates: Record<string, number> };
-      const rate = data.rates[destCurrency];
-      if (rate) {
-        rateCache.set(cacheKey, { rate, fetchedAt: Date.now() });
-        return rate;
-      }
-    }
-  } catch {
-    logger.debug({ sourceCurrency, destCurrency }, "Live FX fetch failed — using fallback");
-  }
-
-  // Fallback: cross through NGN base rates
-  const sourceToNgn = FALLBACK_RATES[sourceCurrency] ?? 1;
-  const destToNgn = FALLBACK_RATES[destCurrency] ?? 1;
-  const fallbackRate = sourceToNgn / destToNgn;
-  rateCache.set(cacheKey, { rate: fallbackRate, fetchedAt: Date.now() });
-  return fallbackRate;
-}
-
-// ── Corridor Definitions ────────────────────────────────────────────────────
+import { getFxRate } from "./quoteRate";
+import { simulationAllowed } from "./simulation";
 
 interface CorridorConfig {
   id: string;
@@ -224,7 +183,11 @@ export const remittanceCorridorsRouter = router({
       if (input.amount < corridor.minAmount) throw new Error(`Minimum: ${corridor.minAmount} ${corridor.source.currency}`);
       if (input.amount > corridor.maxAmount) throw new Error(`Maximum: ${corridor.maxAmount} ${corridor.source.currency}`);
 
+      if (!Number.isFinite(input.amount) || input.amount < corridor.minAmount || input.amount > corridor.maxAmount) {
+        throw Error("Amount outside corridor limits");
+      }
       const fee = input.amount * (corridor.feePercent / 100) + corridor.fixedFee;
+      if (fee >= input.amount) throw Error("Amount must exceed fee");
       const fxRate = await getFxRate(corridor.source.currency, corridor.destination.currency);
       const destAmount = (input.amount - fee) * fxRate * (1 - corridor.fxSpread / 100);
 
@@ -236,7 +199,7 @@ export const remittanceCorridorsRouter = router({
         receiveAmount: Math.round(destAmount * 100) / 100,
         receiveCurrency: corridor.destination.currency,
         fee: Math.round(fee * 100) / 100,
-        fxRate: Math.round(fxRate * (1 - corridor.fxSpread / 100) * 100) / 100,
+        fxRate: fxRate * (1 - corridor.fxSpread / 100),
         stablecoin: corridor.stablecoin,
         estimatedDelivery: corridor.estimatedDelivery,
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -255,10 +218,17 @@ export const remittanceCorridorsRouter = router({
       purpose: z.string().default("family_support"),
     }))
     .mutation(async ({ input, ctx }) => {
+      if (!simulationAllowed(process.env)) {
+        throw Error("Local completion is disabled. A verified payout adapter is required.");
+      }
       const corridor = CORRIDORS.find(c => c.id === input.corridorId);
       if (!corridor) throw new Error("Corridor not found");
 
+      if (!Number.isFinite(input.amount) || input.amount < corridor.minAmount || input.amount > corridor.maxAmount) {
+        throw Error("Amount outside corridor limits");
+      }
       const fee = input.amount * (corridor.feePercent / 100) + corridor.fixedFee;
+      if (fee >= input.amount) throw Error("Amount must exceed fee");
       const fxRate = await getFxRate(corridor.source.currency, corridor.destination.currency);
       const destAmount = (input.amount - fee) * fxRate * (1 - corridor.fxSpread / 100);
 
