@@ -72,23 +72,26 @@ jobs:
         # HONEST STATUS: NOT IMPLEMENTED — this generates a canary-route.json
         # in the runner workspace but never applies it to APISIX/k8s (no
         # cluster credentials are configured). Informational only.
-        continue-on-error: true
+        env:
+          PERCENT: ${{ inputs.canary_percentage }}
         run: |
+          set -euo pipefail
+          [[ "$PERCENT" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || { echo "::error::Expected 1 to 50"; exit 1; }
           echo "::warning::Canary deploy is NOT IMPLEMENTED — no routing change is applied to APISIX/k8s"
-          echo "Deploying canary with ${{ inputs.canary_percentage }}% traffic"
+          echo "Preparing routing example with $PERCENT% traffic"
           echo "Image: ${{ needs.build-canary.outputs.image_tag }}"
           # Example: kubectl set image deployment/remitflow-canary ...
           # Example: Update APISIX upstream weight
 
           # Create canary routing rule (APISIX example)
-          cat << 'EOF' > canary-route.json
+          cat << EOF > canary-route.json
           {
             "uri": "/*",
             "upstream": {
               "type": "roundrobin",
               "nodes": {
-                "remitflow-stable:3000": ${{ 100 - inputs.canary_percentage }},
-                "remitflow-canary:3000": ${{ inputs.canary_percentage }}
+                "remitflow-stable:3000": $((100 - PERCENT)),
+                "remitflow-canary:3000": $PERCENT
               }
             },
             "plugins": {
@@ -116,12 +119,13 @@ jobs:
             }
           }
           EOF
+          python3 -m json.tool canary-route.json >/dev/null
           echo "Canary route config generated"
 
       - name: Record deployment start
         run: |
           echo "CANARY_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_ENV
-          echo "Canary deployed at $(date -u)"
+          echo "Configuration prepared only. No cluster change."
 
   # ─── Monitor Canary Health ───────────────────────────────────────────────────
   # HONEST STATUS: NOT IMPLEMENTED. There is no Prometheus endpoint reachable

@@ -18,13 +18,16 @@ LABEL org.opencontainers.image.vendor="RemitFlow" \
 WORKDIR /app
 
 # Install pnpm
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN npm install -g pnpm@10.4.1
 
 # Copy package files
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY uis/pwa/package.json uis/pwa/
+COPY uis/react-native/package.json uis/react-native/
+COPY services/tenant-management/package.json services/tenant-management/
 
 # Install all dependencies (including devDependencies for build)
-RUN pnpm install --frozen-lockfile
+RUN pnpm --filter . --filter ./uis/pwa install --frozen-lockfile
 
 # Copy source code
 COPY . .
@@ -46,7 +49,7 @@ LABEL org.opencontainers.image.description="Production-grade cross-border remitt
 WORKDIR /app
 
 # Install pnpm and wget (for healthcheck)
-RUN corepack enable && corepack prepare pnpm@latest --activate && \
+RUN npm install -g pnpm@10.4.1 && \
     apk add --no-cache wget curl
 
 # Create non-root user for security
@@ -54,8 +57,11 @@ RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 remitflow
 
 # Copy package files and install production deps only
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile --prod
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY uis/pwa/package.json uis/pwa/
+COPY uis/react-native/package.json uis/react-native/
+COPY services/tenant-management/package.json services/tenant-management/
+RUN pnpm --filter . install --frozen-lockfile --prod
 
 # Copy built artifacts from builder
 COPY --from=builder /app/dist ./dist

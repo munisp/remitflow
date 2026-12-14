@@ -1,0 +1,28 @@
+name: Market verification
+on:
+  push:
+    branches: [main, fix/multi-market-readiness-20261214]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: node --experimental-strip-types --test server/_core/quoteRate-test.mjs server/_core/simulation-test.mjs
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Build local image and check runtime user
+        run: |
+          docker build -t local-check:ci .
+          user=$(docker inspect -f '{{.Config.User}}' local-check:ci)
+          test -n "$user" && test "$user" != root && test "$user" != 0
